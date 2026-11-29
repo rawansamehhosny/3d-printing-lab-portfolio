@@ -25,24 +25,61 @@ const supabase = createClient(
 //   api_secret: process.env.CLOUDINARY_SECRET 
 // });
 
-const mongoURI = process.env.MONGO_URI;
-import { setCookie, getCookie, deleteCookie } from 'hono/cookie';
+import { setCookie, getCookie, deleteCookie, setSignedCookie, getSignedCookie } from 'hono/cookie';
+
+// ---- Admin session ----
+// The session cookie is HMAC-signed, so it can't be forged by setting a known value in the browser.
+const sessionSecret = () => process.env.SESSION_SECRET || process.env.ADMIN_PASSWORD || '';
+const isAdmin = async (c: any) => {
+  const secret = sessionSecret();
+  if (!secret) return false;
+  return (await getSignedCookie(c, secret, 'admin_session')) === 'admin';
+};
 // app.get("static/*", serveStatic({ root: "./public" }));
-if (!mongoURI) { 
-  console.error("❌ Error: MONGO_URI is not defined in .env file");
-} else {
-  mongoose.connect(mongoURI)
-    .then(() => console.log("🚀 Connected to MongoDB successfully!"))
-    .catch((err) => {
-      console.error(err);
-    //   // لو الـ Cloud فشل بسبب الـ DNS في مصر، هيحاول يربط بالمحلي اللي نزلتيه
-    //   mongoose.connect("mongodb://127.0.0.1:27017/3d_database")
-    //     .then(() => console.log("🏠 Local MongoDB Connected!"))
-    //     .catch(localErr => console.error("❌ All connections failed:", localErr.message));
-    
-    });
-}
+
+// ---- MongoDB connection (serverless-safe) ----
+// On Vercel every request may run in a fresh (cold) function. Connecting once at import time
+// without awaiting made queries buffer and time out. Instead we cache the connection promise
+// and await it before handling any request that touches the database.
+let dbPromise: Promise<typeof mongoose> | null = null;
+
+const connectDB = () => {
+  const mongoURI = process.env.MONGO_URI;
+  if (!mongoURI) throw new Error("MONGO_URI is not defined");
+  if (mongoose.connection.readyState === 1) return Promise.resolve(mongoose);
+  if (!dbPromise) {
+    dbPromise = mongoose
+      .connect(mongoURI, { serverSelectionTimeoutMS: 8000, bufferCommands: false })
+      .then((m) => {
+        console.log("🚀 Connected to MongoDB successfully!");
+        return m;
+      })
+      .catch((err) => {
+        dbPromise = null; // allow a retry on the next request
+        throw err;
+      });
+  }
+  return dbPromise;
+};
+
+// Every route except the JSON health check needs the database
+app.use('*', async (c, next) => {
+  if (c.req.path === '/') return next();
+  await connectDB();
+  return next();
+});
+
+// Friendly error page instead of a bare 500
+app.onError((err, c) => {
+  console.error("❌ Request failed:", err);
+  return c.html(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>Something went wrong</title></head>
+    <body style="font-family:system-ui;background:#0b0f19;color:#e2e8f0;display:grid;place-items:center;height:100vh;margin:0">
+    <div style="text-align:center"><h1>Something went wrong</h1><p>Please try again in a moment.</p><a href="/gallery" style="color:#38bdf8">Back to gallery</a></div>
+    </body></html>`, 500);
+});
+
 app.post('/upload', async (c) => {
+  if (!(await isAdmin(c))) return c.json({ error: "Unauthorized" }, 401);
   try {
     const formData = await c.req.formData();
     const files = formData.getAll('modelFiles');
@@ -104,9 +141,8 @@ app.post('/upload', async (c) => {
   }
 });
 
-app.get('/admin', (c) => {
-  const auth = getCookie(c, 'admin_session');
-  if (auth !== 'verified_ahmed') return c.redirect('/login-secure');
+app.get('/admin', async (c) => {
+  if (!(await isAdmin(c))) return c.redirect('/login-secure');
 
   return c.html(`
     <!DOCTYPE html>
@@ -572,7 +608,7 @@ app.get('/gallery', async (c) => {
 
 app.get('/model/:id', async (c) => {
   const id = c.req.param('id');
-  const isAdmin = getCookie(c, 'admin_session') === 'verified_ahmed';
+  const admin = await isAdmin(c);
   const model = await Model.findById(id);
 
   if (!model) return c.text("Model not found! ❌", 404);
@@ -759,7 +795,7 @@ app.get('/model/:id', async (c) => {
 
       <div class="container">
         <div class="viewer-side">
-          ${isAdmin ? `<a href="/delete/${model._id}" class="btn-delete" title="Delete" onclick="return confirm('Archive?')">🗑️</a>` : ''}
+          ${admin ? `<a href="/delete/${model._id}" class="btn-delete" title="Delete" onclick="return confirm('Archive?')">🗑️</a>` : ''}
           ${mainContent}
         </div>
 
@@ -983,9 +1019,9 @@ app.get('/login-secure', (c) => {
 app.post('/login-secure', async (c) => {
 const ADMIN_PASS = process.env.ADMIN_PASSWORD; 
   const body = await c.req.parseBody();
-  if (body.password === ADMIN_PASS) {
-    // هنا بنحط الـ Cookie وتفضل شغالة لمدة أسبوع
-    setCookie(c, 'admin_session', 'verified_ahmed', {
+  if (ADMIN_PASS && body.password === ADMIN_PASS) {
+    // Signed cookie, valid for a week
+    await setSignedCookie(c, 'admin_session', 'admin', sessionSecret(), {
       path: '/',
       secure: true, // عشان متتسرقش من الشبكة
       httpOnly: true, // عشان مفيش فيرس (JS) يسرقها
@@ -997,8 +1033,7 @@ const ADMIN_PASS = process.env.ADMIN_PASSWORD;
 });
 
 app.get('/delete/:id', async (c) => {
-  const auth = getCookie(c, 'admin_session');
-  if (auth !== 'verified_ahmed') return c.redirect('/login-secure');
+  if (!(await isAdmin(c))) return c.redirect('/login-secure');
   
   const id = c.req.param('id');
 
