@@ -2,7 +2,7 @@
 
 A portfolio and gallery website for a 3D printing lab, with a password-protected admin area for uploading and managing printed models. The backend is written in **TypeScript** with **Hono**, data lives in **MongoDB**, and media goes to cloud storage.
 
-🔗 **Live:** [3d-printing-lab-portfolio.vercel.app](https://3d-printing-lab-portfolio.vercel.app)
+🔗 **Live:** [3d-printing-lab-portfolio.vercel.app/gallery](https://3d-printing-lab-portfolio.vercel.app/gallery)
 
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![Hono](https://img.shields.io/badge/Hono-E36002?style=flat-square&logo=hono&logoColor=white)
